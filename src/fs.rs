@@ -102,6 +102,14 @@ pub struct OpenFile {
 	current_line: Option<String>,
 }
 
+impl OpenFile {
+	async fn write(&mut self, buf: &[u8]) -> Result<(), core::io::Error> {
+		self.inner.write_all(buf).await?;
+		self.current_position += buf.len() as u64;
+		Ok(())
+	}
+}
+
 impl DavFile for OpenFile {
 	fn metadata(&mut self) -> FsFuture<'_, Box<dyn DavMetaData>> {
 		Box::pin(async {
@@ -114,8 +122,7 @@ impl DavFile for OpenFile {
 		Box::pin(async move {
 			while buf.has_remaining() {
 				let chunk = buf.chunk();
-				self.inner.write_all(chunk).await?;
-				self.current_position += chunk.len() as u64;
+				self.write(chunk).await?;
 				buf.advance(chunk.len());
 			}
 			Ok(())
@@ -124,8 +131,7 @@ impl DavFile for OpenFile {
 
 	fn write_bytes(&mut self, buf: Bytes) -> FsFuture<'_, ()> {
 		Box::pin(async move {
-			self.inner.write_all(buf.as_ref()).await?;
-			self.current_position += buf.len() as u64;
+			self.write(buf.as_ref()).await?;
 			Ok(())
 		})
 	}
