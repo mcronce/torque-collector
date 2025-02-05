@@ -14,6 +14,7 @@ use futures::stream::Stream;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tracing::{error, instrument};
 
+use crate::csv::BufferedCsv;
 mod path;
 use path::{DirectoryPath, FilePath, Path};
 
@@ -48,7 +49,7 @@ impl DavFileSystem for Filesystem {
 			let file = OpenFile {
 				inner,
 				current_position,
-				current_line: (options_in.write || options_in.append).then(|| String::with_capacity(1024))
+				csv: (options_in.write || options_in.append).then(BufferedCsv::new)
 			};
 			Ok(Box::new(file) as Box<dyn DavFile>)
 		})
@@ -99,13 +100,23 @@ pub struct OpenFile {
 	inner: tokio::fs::File,
 	current_position: u64,
 	/// Will only be None if we've decided we're not writing to influxdb anymore; we would decide this if the client reads the file or seeks to any position other than the end.
-	current_line: Option<String>,
+	csv: Option<BufferedCsv>,
 }
 
 impl OpenFile {
-	async fn write(&mut self, buf: &[u8]) -> Result<(), core::io::Error> {
+	async fn write(&mut self, buf: &[u8]) -> Result<(), std::io::Error> {
 		self.inner.write_all(buf).await?;
 		self.current_position += buf.len() as u64;
+
+		let Some(csv) = self.csv.as_mut() else {
+			return Ok(());
+		};
+
+		if let Err(error) = csv.write(buf) {
+			error!(%error, "CSV fail");
+			self.csv = None;
+		}
+
 		Ok(())
 	}
 }
@@ -137,7 +148,7 @@ impl DavFile for OpenFile {
 	}
 
 	fn read_bytes(&mut self, count: usize) -> FsFuture<'_, Bytes> {
-		self.current_line = None;
+		self.csv = None;
 		Box::pin(async move {
 			let mut bytes = BytesMut::with_capacity(count);
 			let result = self.inner.read(bytes.as_mut()).await?;
@@ -149,20 +160,20 @@ impl DavFile for OpenFile {
 	fn seek(&mut self, pos: SeekFrom) -> FsFuture<'_, u64> {
 		Box::pin(async move {
 			let meta = self.inner.metadata().await?;
-			if self.current_line.is_some() { 
+			if self.csv.is_some() { 
 				match pos {
 					SeekFrom::Start(i) => {
 						if meta.len() != i {
-							self.current_line = None;
+							self.csv = None;
 						}
 					},
 					SeekFrom::End(0) => (),
 					SeekFrom::End(_) => {
-						self.current_line = None;
+						self.csv = None;
 					},
 					SeekFrom::Current(i) => {
 						if (self.current_position as i64) + i != meta.len() as i64 {
-							self.current_line = None;
+							self.csv = None;
 						}
 					}
 				};
@@ -178,6 +189,7 @@ impl DavFile for OpenFile {
 	}
 
 	fn flush(&mut self) -> FsFuture<'_, ()> {
+		dbg!("flush()");
 		Box::pin(async {
 			self.inner.flush().await?;
 			Ok(())

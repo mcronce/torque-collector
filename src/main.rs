@@ -1,3 +1,4 @@
+#![feature(slice_split_once)]
 use core::future;
 
 use actix_web::middleware;
@@ -14,6 +15,7 @@ use dav_server::fakels::FakeLs;
 use dav_server::DavConfig;
 use dav_server::DavHandler;
 
+mod csv;
 mod fs;
 use fs::Filesystem;
 
@@ -22,7 +24,7 @@ struct Config {
 	#[clap(env, long, default_value_t = 80)]
 	port: u16,
 	#[clap(env, long, default_value = "/data")]
-	root: Utf8PathBuf
+	root: Utf8PathBuf,
 }
 
 #[inline]
