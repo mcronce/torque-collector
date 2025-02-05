@@ -10,13 +10,13 @@ use bytes::{Buf, Bytes, BytesMut};
 use camino::{Utf8Path, Utf8PathBuf};
 use dav_server::davpath::DavPath;
 use dav_server::fs::{DavFile, DavFileSystem, DavMetaData, FsError, FsFuture, FsResult, OpenOptions, ReadDirMeta, FsStream, DavDirEntry};
-use futures::stream::Stream;
+use futures::stream::{Stream, StreamExt};
+use futures::TryFutureExt;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tracing::{error, instrument};
 
-use crate::csv::BufferedCsv;
 mod path;
-use path::{DirectoryPath, FilePath, Path};
+use path::{DirectoryPath, FileCategory, FilePath, Path};
 
 #[derive(Debug, Clone)]
 pub struct Filesystem {
@@ -39,17 +39,17 @@ impl DavFileSystem for Filesystem {
 				error!(error=%e, "Failed to parse file path");
 				FsError::NotFound
 			})?;
+			if (options_in.write || options_in.append) && !path.is_incoming() {
+				error!("Attempted to write to a file not in incoming");
+				return Err(FsError::Forbidden);
+			}
 			let full_path = self.root.join(path.as_path_buf());
 			let inner = tokio::fs::OpenOptions::new().read(options_in.read).write(options_in.write).append(options_in.append).truncate(options_in.truncate).create(options_in.create).create_new(options_in.create_new).open(&full_path).await?;
-			let current_position = match (options_in.append, options_in.truncate) {
-				(_, true) => 0,
-				(false, false) => 0,
-				(true, false) => inner.metadata().await?.len()
-			};
 			let file = OpenFile {
+				root: self.root.clone(),
+				path,
 				inner,
-				current_position,
-				csv: (options_in.write || options_in.append).then(BufferedCsv::new)
+				is_incoming: (options_in.write || options_in.append)
 			};
 			Ok(Box::new(file) as Box<dyn DavFile>)
 		})

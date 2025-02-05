@@ -1,7 +1,8 @@
 use core::str::FromStr;
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
-use compact_str::CompactString;
+use chrono::NaiveDateTime;
+use compact_str::{format_compact, CompactString};
 use dav_server::davpath::DavPath;
 
 #[derive(Debug)]
@@ -34,23 +35,32 @@ impl Path {
 
 #[derive(Debug)]
 pub struct FilePath {
-	category: FileCategory,
+	pub category: FileCategory,
 	vehicle_name: CompactString,
-	// TODO:  More detailed file structure for processing/archived files
-	filename: CompactString
+	date: NaiveDateTime,
 }
 
 impl FilePath {
 	pub fn as_path_buf(&self) -> Utf8PathBuf {
-		let mut path = Utf8PathBuf::with_capacity(10 + self.vehicle_name.len() + self.filename.len() + 2);
+		//                                       cat   /        vehicle name         /  date .csv
+		let mut path = Utf8PathBuf::with_capacity(10 + 1 + self.vehicle_name.len() + 1 + 19 + 4);
 		path.push(self.category.as_ref());
-		path.push(&*self.vehicle_name);
-		path.push(&*self.filename);
+		match self.category {
+			FileCategory::Incoming | FileCategory::Processing => path.push(&format!("{}.{}.csv", self.vehicle_name, self.date.format("%Y-%m-%dT%H:%M:%S"))),
+			FileCategory::Archived => {
+				path.push(&*self.vehicle_name);
+				path.push(&self.date.format("%Y/%m/%d-%H:%M:%S.csv").to_string());
+			}
+		}
 		path
+	}
+
+	pub fn is_incoming(&self) -> bool {
+		self.category == FileCategory::Incoming
 	}
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum FileCategory {
 	Incoming,
 	Processing,
@@ -96,16 +106,43 @@ impl TryFrom<&DavPath> for FilePath {
 			None => return Err(ParsePathError::NoCategory)
 		};
 
-		let vehicle_name = match components.next() {
-			Some(Utf8Component::Normal(path)) => path,
-			Some(component) => return Err(ParsePathError::Unexpected(component.to_string(), "vehicle directory")),
-			None => return Err(ParsePathError::NoVehicle)
-		};
-
-		let filename = match components.next() {
-			Some(Utf8Component::Normal(path)) => path,
-			Some(component) => return Err(ParsePathError::Unexpected(component.to_string(), "data file")),
-			None => return Err(ParsePathError::NoDataFile)
+		let (vehicle_name, date) = match category {
+			FileCategory::Incoming | FileCategory::Processing => match (components.next(), components.next()) {
+				(Some(Utf8Component::Normal(vn)), Some(Utf8Component::Normal(filename))) => {
+					let Some(stem) = filename.strip_suffix(".csv") else {
+						return Err(ParsePathError::NotCsv);
+					};
+					let date = NaiveDateTime::parse_from_str(stem, "%Y-%b-%d_%H-%M-%S")?;
+					(vn, date)
+				},
+				(Some(Utf8Component::Normal(filename)), None) => {
+					let Some(stem) = filename.strip_suffix(".csv") else {
+						return Err(ParsePathError::NotCsv);
+					};
+					let Some((vehicle_name, date)) = stem.rsplit_once('.') else {
+						return Err(ParsePathError::MalformedFilename);
+					};
+					let date = NaiveDateTime::parse_from_str(date, "%Y-%b-%d_%H-%M-%S")?;
+					(vehicle_name, date)
+				},
+				(Some(component), _) => return Err(ParsePathError::Unexpected(component.to_string(), "vehicle directory")),
+				(_, Some(component)) => return Err(ParsePathError::Unexpected(component.to_string(), "data file")),
+				(None, None) => return Err(ParsePathError::NoVehicle)
+			},
+			FileCategory::Archived => match (components.next(), components.next(), components.next(), components.next()) {
+				(Some(Utf8Component::Normal(vn)), Some(Utf8Component::Normal(year)), Some(Utf8Component::Normal(month)), Some(Utf8Component::Normal(filename))) => {
+					let Some(stem) = filename.strip_suffix(".csv") else {
+						return Err(ParsePathError::NotCsv);
+					};
+					let date = NaiveDateTime::parse_from_str(&format_compact!("{year}/{month}/{stem}"), "%Y/%m/%d-%H:%M:%S")?;
+					(vn, date)
+				},
+				(Some(component), _, _, _) => return Err(ParsePathError::Unexpected(component.to_string(), "vehicle directory")),
+				(_, Some(component), _, _) => return Err(ParsePathError::Unexpected(component.to_string(), "year directory")),
+				(_, _, Some(component), _) => return Err(ParsePathError::Unexpected(component.to_string(), "month directory")),
+				(_, _, _, Some(component)) => return Err(ParsePathError::Unexpected(component.to_string(), "data file")),
+				(None, None, None, None) => return Err(ParsePathError::NoVehicle)
+			}
 		};
 
 		if let Some(extra) = components.next() {
@@ -115,7 +152,7 @@ impl TryFrom<&DavPath> for FilePath {
 		Ok(Self{
 			category,
 			vehicle_name: vehicle_name.into(),
-			filename: filename.into()
+			date
 		})
 	}
 }
@@ -123,7 +160,9 @@ impl TryFrom<&DavPath> for FilePath {
 #[derive(Debug)]
 pub struct DirectoryPath {
 	category: Option<FileCategory>,
-	vehicle_name: Option<CompactString>
+	vehicle_name: Option<CompactString>,
+	year: Option<CompactString>,
+	month: Option<CompactString>,
 }
 
 impl TryFrom<&DavPath> for DirectoryPath {
@@ -149,12 +188,30 @@ impl TryFrom<&DavPath> for DirectoryPath {
 			false => None
 		};
 
+		let year = match vehicle_name.is_some() {
+			true => match components.next() {
+				Some(Utf8Component::Normal(path)) => Some(path.into()),
+				Some(component) => return Err(ParsePathError::Unexpected(component.to_string(), "year directory")),
+				None => None
+			},
+			false => None
+		};
+
+		let month = match year.is_some() {
+			true => match components.next() {
+				Some(Utf8Component::Normal(path)) => Some(path.into()),
+				Some(component) => return Err(ParsePathError::Unexpected(component.to_string(), "month directory")),
+				None => None
+			},
+			false => None
+		};
+
 		if let Some(extra) = components.next() {
 			return Err(ParsePathError::Unexpected(extra.to_string(), "end of path"));
 		}
 
 		Ok(Self{
-			category, vehicle_name
+			category, vehicle_name, year, month
 		})
 	}
 }
@@ -167,6 +224,12 @@ impl DirectoryPath {
 			path.push(category.as_ref());
 			if let Some(vehicle_name) = self.vehicle_name.as_deref() {
 				path.push(vehicle_name);
+			}
+			if let Some(year) = self.year.as_deref() {
+				path.push(year);
+			}
+			if let Some(month) = self.month.as_deref() {
+				path.push(month);
 			}
 		}
 		path
@@ -183,7 +246,11 @@ pub enum ParsePathError {
 	NoCategory,
 	#[error("Path is missing a vehicle")]
 	NoVehicle,
-	#[error("Path is missing a data file")]
-	NoDataFile
+	#[error("Filename must end in .csv")]
+	NotCsv,
+	#[error("Filename must include a vehicle name and a date")]
+	MalformedFilename,
+	#[error("Filename must include a date formatted as '2016-Aug-08_13-43-47':  {0}")]
+	MalformedDate(#[from] chrono::format::ParseError)
 }
 
