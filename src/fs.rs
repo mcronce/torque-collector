@@ -97,27 +97,15 @@ impl DavFileSystem for Filesystem {
 
 #[derive(Debug)]
 pub struct OpenFile {
+	root: Arc<Utf8Path>,
+	path: FilePath,
 	inner: tokio::fs::File,
-	current_position: u64,
-	/// Will only be None if we've decided we're not writing to influxdb anymore; we would decide this if the client reads the file or seeks to any position other than the end.
-	csv: Option<BufferedCsv>,
+	is_incoming: bool,
 }
 
 impl OpenFile {
 	async fn write(&mut self, buf: &[u8]) -> Result<(), std::io::Error> {
-		self.inner.write_all(buf).await?;
-		self.current_position += buf.len() as u64;
-
-		let Some(csv) = self.csv.as_mut() else {
-			return Ok(());
-		};
-
-		if let Err(error) = csv.write(buf) {
-			error!(%error, "CSV fail");
-			self.csv = None;
-		}
-
-		Ok(())
+		self.inner.write_all(buf).await
 	}
 }
 
@@ -148,50 +136,72 @@ impl DavFile for OpenFile {
 	}
 
 	fn read_bytes(&mut self, count: usize) -> FsFuture<'_, Bytes> {
-		self.csv = None;
+		self.is_incoming = false;
 		Box::pin(async move {
 			let mut bytes = BytesMut::with_capacity(count);
-			let result = self.inner.read(bytes.as_mut()).await?;
-			self.current_position += result as u64;
+			self.inner.read(bytes.as_mut()).await?;
 			Ok(bytes.into())
 		})
 	}
 
 	fn seek(&mut self, pos: SeekFrom) -> FsFuture<'_, u64> {
 		Box::pin(async move {
-			let meta = self.inner.metadata().await?;
-			if self.csv.is_some() { 
-				match pos {
-					SeekFrom::Start(i) => {
-						if meta.len() != i {
-							self.csv = None;
-						}
-					},
-					SeekFrom::End(0) => (),
-					SeekFrom::End(_) => {
-						self.csv = None;
-					},
-					SeekFrom::Current(i) => {
-						if (self.current_position as i64) + i != meta.len() as i64 {
-							self.csv = None;
-						}
-					}
-				};
-			}
-			self.inner.seek(pos).await?;
-			self.current_position = match pos {
-				SeekFrom::Start(i) => i,
-				SeekFrom::End(i) => (meta.len() as i64 - i) as u64,
-				SeekFrom::Current(i) => (self.current_position as i64 + i) as u64
-			};
-			Ok(self.current_position)
+			self.inner.seek(pos).err_into().await
 		})
 	}
 
 	fn flush(&mut self) -> FsFuture<'_, ()> {
-		dbg!("flush()");
 		Box::pin(async {
 			self.inner.flush().await?;
+			self.inner.sync_all().await?;
+
+			let old_full_path = self.root.join(self.path.as_path_buf());
+			self.path.category = FileCategory::Processing;
+			let new_full_path = self.root.join(self.path.as_path_buf());
+			let Some(new_dir) = new_full_path.parent() else {
+				error!(path=%new_full_path, "Couldn't find a parent directory for file; this should be impossible");
+				return Err(FsError::GeneralFailure);
+			};
+
+			tokio::fs::create_dir_all(new_dir).await?;
+			tokio::fs::rename(&old_full_path, &new_full_path).await?;
+
+			let new_file = tokio::fs::File::open(&new_full_path).await?;
+
+			let mut csv = csv_async::AsyncReader::from_reader(new_file);
+			let headers = match csv.headers().await {
+				Ok(v) => v.clone(),
+				Err(error) => {
+					error!(path=%new_full_path, %error, "Failed to read headers from CSV");
+					return Err(FsError::GeneralFailure);
+				}
+			};
+			let mut records = csv.records();
+			while let Some(record) = records.next().await {
+				let record = match record {
+					Ok(v) => v,
+					Err(error) => {
+						error!(%error, "Failed to deserialize CSV record");
+						continue;
+					}
+				};
+				dbg!(&headers, &record);
+			}
+
+			drop(records);
+			drop(csv);
+
+			let old_full_path = new_full_path;
+			self.path.category = FileCategory::Archived;
+			let new_full_path = self.root.join(self.path.as_path_buf());
+			let Some(new_dir) = new_full_path.parent() else {
+				error!(path=%new_full_path, "Couldn't find a parent directory for file; this should be impossible");
+				return Err(FsError::GeneralFailure);
+			};
+
+			tokio::fs::create_dir_all(new_dir).await?;
+			tokio::fs::rename(&old_full_path, &new_full_path).await?;
+
 			Ok(())
 		})
 	}
