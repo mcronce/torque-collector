@@ -15,6 +15,7 @@ use dav_server::fakels::FakeLs;
 use dav_server::DavConfig;
 use dav_server::DavHandler;
 
+mod csv;
 mod fs;
 use fs::Filesystem;
 
