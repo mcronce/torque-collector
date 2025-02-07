@@ -199,41 +199,53 @@ impl DavFile for OpenFile {
 				}
 			};
 
-			let mut records = csv.records();
-			while let Some(record) = records.next().await {
-				let record = match record {
-					Ok(v) => v,
-					Err(error) => {
-						error!(%error, "Failed to deserialize CSV record");
-						continue;
-					}
-				};
-				let time = match time_extractor.extract(&record) {
-					Ok(v) => v,
-					Err(error) => {
-						warn!(%error, "Failed to extract datetime from row");
-						continue;
-					}
-				};
-				let this_record = headers.iter().zip(record.into_iter()).filter(|(h, _)| !(h.is_empty() || *h == "GPS Time" || *h == "Device Time"));
-				let query = this_record.filter_map(|(name, value)| {
-					match Metric::new(time, self.path.vehicle_name(), name, value) {
-						Ok(v) => v.map(|v| v.into_query("torque:vehicle:metric")),
+			let records = csv.records();
+			records
+				.filter_map(|record| async {
+					match record {
+						Ok(v) => Some(v),
 						Err(error) => {
-							warn!(%error, %time, name, value, "Failed to parse metric value");
+							error!(%error, "Failed to deserialize CSV record");
 							None
 						}
 					}
-				}).collect::<Vec<_>>();
-				if let Err(error) = self.influxdb.query(&query).await {
-					dbg!(&query);
-					warn!(%error, %time, "Failed to write to influxdb");
-				} else {
-					info!(%time, vehicle=self.path.vehicle_name(), count=query.len(), "Wrote metrics to influxdb");
-				}
-			}
+				})
+				.filter_map(|record| async {
+					match time_extractor.extract(&record) {
+						Ok(v) => Some((record, v)),
+						Err(error) => {
+							warn!(%error, "Failed to extract datetime from row");
+							None
+						}
+					}
+				})
+				.map(|(record, time)| {
+					let record = headers.iter().zip(record.into_iter()).filter(|(h, _)| !(h.is_empty() || *h == "GPS Time" || *h == "Device Time"));
+					let query = record.filter_map(|(name, value)| {
+						match Metric::new(time, self.path.vehicle_name(), name, value) {
+							Ok(v) => v.map(|v| v.into_query("torque:vehicle:metric")),
+							Err(error) => {
+								warn!(%error, %time, name, value, "Failed to parse metric value");
+								None
+							}
+						}
+					}).collect::<Vec<_>>();
+					(query, time)
+				})
+				.for_each(|(query, time)| {
+					let influxdb = self.influxdb.clone();
+					let vehicle = self.path.vehicle_name();
+					async move {
+						if let Err(error) = influxdb.query(&query).await {
+							dbg!(&query);
+							warn!(%error, %time, vehicle, "Failed to write to influxdb");
+						} else {
+							info!(%time, vehicle, count=query.len(), "Wrote metrics to influxdb");
+						}
+					}
+				})
+				.await;
 
-			drop(records);
 			drop(csv);
 
 			let old_full_path = new_full_path;
