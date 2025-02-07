@@ -1,4 +1,3 @@
-#![feature(slice_split_once)]
 use core::future;
 
 use actix_web::middleware;
