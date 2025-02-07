@@ -31,11 +31,6 @@ struct Config {
 }
 
 #[inline]
-fn liveness() -> future::Ready<HttpResponse> {
-	future::ready(HttpResponse::Ok().body(""))
-}
-
-#[inline]
 fn readiness() -> future::Ready<HttpResponse> {
 	future::ready(HttpResponse::Ok().body(""))
 }
@@ -69,7 +64,6 @@ async fn main() {
 	let server = HttpServer::new(move || App::new()
 		.wrap(middleware::Logger::default())
 		.wrap(middleware::Compress::default())
-		.route("/l", web::get().to(liveness))
 		.route("/r", web::get().to(readiness))
 		.app_data(web::Data::new(dav.clone()))
 		.service(web::resource("/{tail:.*}").to(dav_handler))
