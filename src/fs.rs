@@ -168,7 +168,7 @@ impl DavFile for OpenFile {
 
 			let new_file = tokio::fs::File::open(&new_full_path).await?;
 
-			let mut csv = csv_async::AsyncReader::from_reader(new_file);
+			let mut csv = csv_async::AsyncReaderBuilder::new().trim(csv_async::Trim::All).create_reader(new_file);
 			let headers = match csv.headers().await {
 				Ok(v) => v.clone(),
 				Err(error) => {
