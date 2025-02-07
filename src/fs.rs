@@ -236,7 +236,7 @@ impl DavFile for OpenFile {
 					(query, time)
 				})
 				.for_each_concurrent(
-					32,
+					1024,
 					|(query, time)| {
 						let influxdb = self.influxdb.clone();
 						let vehicle = self.path.vehicle_name();
