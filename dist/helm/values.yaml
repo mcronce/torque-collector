@@ -40,10 +40,10 @@ ingress:
 resources:
   requests:
     cpu: 150m
-    memory: 16Mi
+    memory: 128Mi
   limits:
     cpu: 2
-    memory: 128Mi
+    memory: 1Gi
 
 persistence:
   enabled: true
@@ -54,5 +54,5 @@ persistence:
   ##   set, choosing the default provisioner.
   storageClass:
   accessMode: ReadWriteMany
-  size: 16Gi
+  size: 64Gi
 
