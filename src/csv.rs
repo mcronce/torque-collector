@@ -25,14 +25,14 @@ pub struct DatetimeExtractor {
 
 impl DatetimeExtractor {
 	pub fn from_header(header: &StringRecord) -> Result<Self, CreateDatetimeExtractorError> {
-		let Some((gps_idx, _)) = header.iter().enumerate().find(|(_, s)| s.trim() == "GPS Time") else {
+		let Some((gps_idx, _)) = header.iter().enumerate().find(|(_, s)| *s == "GPS Time") else {
 			return Err(CreateDatetimeExtractorError::GpsTimeNotFound);
 		};
-		let Some((device_idx, _)) = header.iter().enumerate().find(|(_, s)| s.trim() == "Device Time") else {
+		let Some((device_idx, _)) = header.iter().enumerate().find(|(_, s)| *s == "Device Time") else {
 			return Err(CreateDatetimeExtractorError::DeviceTimeNotFound);
 		};
-		let lat_idx = header.iter().enumerate().find_map(|(i, s)| (s.trim() == "Latitude").then_some(i));
-		let long_idx = header.iter().enumerate().find_map(|(i, s)| (s.trim() == "Longitude").then_some(i));
+		let lat_idx = header.iter().enumerate().find_map(|(i, s)| (s == "Latitude").then_some(i));
+		let long_idx = header.iter().enumerate().find_map(|(i, s)| (s == "Longitude").then_some(i));
 		let lat_long_idx = match (lat_idx, long_idx) {
 			(Some(lat), Some(long)) => Some((lat, long)),
 			_ => None
