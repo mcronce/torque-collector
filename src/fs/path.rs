@@ -116,7 +116,8 @@ impl TryFrom<&DavPath> for FilePath {
 					let Some(stem) = filename.strip_suffix(".csv") else {
 						return Err(ParsePathError::NotCsv);
 					};
-					let date = NaiveDateTime::parse_from_str(stem, "%Y-%b-%d_%H-%M-%S")?;
+					let date = stem.strip_prefix("trackLog-").unwrap_or(stem);
+					let date = NaiveDateTime::parse_from_str(date, "%Y-%b-%d_%H-%M-%S")?;
 					(vn, date)
 				},
 				(Some(Utf8Component::Normal(filename)), None) => {
