@@ -242,7 +242,6 @@ impl DavFile for OpenFile {
 						let vehicle = self.path.vehicle_name();
 						async move {
 							if let Err(error) = influxdb.query(&query).await {
-								dbg!(&query);
 								warn!(%error, %time, vehicle, "Failed to write to influxdb");
 							} else {
 								info!(%time, vehicle, count=query.len(), "Wrote metrics to influxdb");
