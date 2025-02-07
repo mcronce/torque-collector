@@ -13,9 +13,11 @@ use dav_server::actix::DavResponse;
 use dav_server::fakels::FakeLs;
 use dav_server::DavConfig;
 use dav_server::DavHandler;
+use url::Url;
 
 mod csv;
 mod fs;
+mod metric;
 use fs::Filesystem;
 
 #[derive(Debug, Parser)]
@@ -24,6 +26,8 @@ struct Config {
 	port: u16,
 	#[clap(env, long, default_value = "/data")]
 	root: Utf8PathBuf,
+	#[clap(env, long)]
+	influxdb: Url
 }
 
 #[inline]
@@ -55,7 +59,7 @@ async fn main() {
 		.compact()
 		.init();
 
-	let fs = Filesystem::new(config.root).context("Failed to initialize filesystem back-end").unwrap();
+	let fs = Filesystem::new(config.root, config.influxdb).context("Failed to initialize filesystem back-end").unwrap();
 
 	let dav = DavHandler::builder()
 		.filesystem(fs)

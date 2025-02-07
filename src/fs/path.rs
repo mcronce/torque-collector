@@ -58,6 +58,10 @@ impl FilePath {
 	pub fn is_incoming(&self) -> bool {
 		self.category == FileCategory::Incoming
 	}
+
+	pub fn vehicle_name(&self) -> &str {
+		self.vehicle_name.as_ref()
+	}
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]

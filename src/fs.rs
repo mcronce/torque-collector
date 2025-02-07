@@ -12,8 +12,13 @@ use dav_server::davpath::DavPath;
 use dav_server::fs::{DavFile, DavFileSystem, DavMetaData, FsError, FsFuture, FsResult, OpenOptions, ReadDirMeta, FsStream, DavDirEntry};
 use futures::stream::{Stream, StreamExt};
 use futures::TryFutureExt;
+use influxdb::InfluxDbWriteable;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tracing::{error, instrument};
+use tracing::{error, info, instrument, warn};
+use url::Url;
+
+use crate::csv::DatetimeExtractor;
+use crate::metric::Metric;
 
 mod path;
 use path::{DirectoryPath, FileCategory, FilePath, Path};
@@ -21,13 +26,21 @@ use path::{DirectoryPath, FileCategory, FilePath, Path};
 #[derive(Debug, Clone)]
 pub struct Filesystem {
 	root: Arc<Utf8Path>,
+	influxdb: Arc<influxdb::Client>,
 }
 
 impl Filesystem {
 	#[expect(clippy::new_ret_no_self)]
-	pub fn new(root: Utf8PathBuf) -> Result<Box<dyn DavFileSystem>, anyhow::Error> {
+	pub fn new(root: Utf8PathBuf, mut influxdb_url: Url) -> Result<Box<dyn DavFileSystem>, anyhow::Error> {
 		let root = root.into();
-		Ok(Box::new(Self { root }) as Box<dyn DavFileSystem>)
+		let Some(database) = influxdb_url.path().strip_prefix("/").map(|s| s.to_owned()) else {
+			return Err(anyhow::anyhow!("no influxdb database"));
+		};
+		influxdb_url.set_path("");
+		let influxdb_url = influxdb_url.as_str();
+		let influxdb_url = influxdb_url.strip_suffix('/').unwrap_or(influxdb_url);
+		let influxdb = Arc::new(influxdb::Client::new(influxdb_url, database));
+		Ok(Box::new(Self { root, influxdb }) as Box<dyn DavFileSystem>)
 	}
 }
 
@@ -49,7 +62,8 @@ impl DavFileSystem for Filesystem {
 				root: self.root.clone(),
 				path,
 				inner,
-				is_incoming: (options_in.write || options_in.append)
+				is_incoming: (options_in.write || options_in.append),
+				influxdb: self.influxdb.clone()
 			};
 			Ok(Box::new(file) as Box<dyn DavFile>)
 		})
@@ -101,6 +115,7 @@ pub struct OpenFile {
 	path: FilePath,
 	inner: tokio::fs::File,
 	is_incoming: bool,
+	influxdb: Arc<influxdb::Client>
 }
 
 impl OpenFile {
@@ -176,6 +191,14 @@ impl DavFile for OpenFile {
 					return Err(FsError::GeneralFailure);
 				}
 			};
+			let time_extractor = match DatetimeExtractor::from_header(&headers) {
+				Ok(v) => v,
+				Err(error) => {
+					error!(path=%new_full_path, %error, "Failed to parse CSV header");
+					return Err(FsError::GeneralFailure);
+				}
+			};
+
 			let mut records = csv.records();
 			while let Some(record) = records.next().await {
 				let record = match record {
@@ -185,7 +208,29 @@ impl DavFile for OpenFile {
 						continue;
 					}
 				};
-				dbg!(&headers, &record);
+				let time = match time_extractor.extract(&record) {
+					Ok(v) => v,
+					Err(error) => {
+						warn!(%error, "Failed to extract datetime from row");
+						continue;
+					}
+				};
+				let this_record = headers.iter().zip(record.into_iter()).filter(|(h, _)| !(h.is_empty() || *h == "GPS Time" || *h == "Device Time"));
+				let query = this_record.filter_map(|(name, value)| {
+					match Metric::new(time, self.path.vehicle_name(), name, value) {
+						Ok(v) => v.map(|v| v.into_query("torque:vehicle:metric")),
+						Err(error) => {
+							warn!(%error, %time, name, value, "Failed to parse metric value");
+							None
+						}
+					}
+				}).collect::<Vec<_>>();
+				if let Err(error) = self.influxdb.query(&query).await {
+					dbg!(&query);
+					warn!(%error, %time, "Failed to write to influxdb");
+				} else {
+					info!(%time, vehicle=self.path.vehicle_name(), count=query.len(), "Wrote metrics to influxdb");
+				}
 			}
 
 			drop(records);
