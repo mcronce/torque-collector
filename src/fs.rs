@@ -14,7 +14,7 @@ use futures::stream::{Stream, StreamExt};
 use futures::TryFutureExt;
 use influxdb::InfluxDbWriteable;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tracing::{error, info, instrument, warn};
+use tracing::{debug, error, info, instrument, warn};
 use url::Url;
 
 use crate::csv::DatetimeExtractor;
@@ -150,11 +150,14 @@ impl DavFile for OpenFile {
 		})
 	}
 
-	fn read_bytes(&mut self, count: usize) -> FsFuture<'_, Bytes> {
+	fn read_bytes(&mut self, requested_count: usize) -> FsFuture<'_, Bytes> {
 		self.is_incoming = false;
 		Box::pin(async move {
-			let mut bytes = BytesMut::with_capacity(count);
-			self.inner.read(bytes.as_mut()).await?;
+			let mut bytes = BytesMut::with_capacity(requested_count);
+			let actual_count = self.inner.read(bytes.as_mut()).await?;
+			if actual_count != requested_count {
+				debug!(requested_count, actual_count, "Read did not fill buffer");
+			}
 			Ok(bytes.into())
 		})
 	}

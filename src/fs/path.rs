@@ -46,10 +46,10 @@ impl FilePath {
 		let mut path = Utf8PathBuf::with_capacity(10 + 1 + self.vehicle_name.len() + 1 + 19 + 4);
 		path.push(self.category.as_ref());
 		match self.category {
-			FileCategory::Incoming | FileCategory::Processing => path.push(&format!("{}.{}.csv", self.vehicle_name, self.date.format("%Y-%m-%dT%H:%M:%S"))),
+			FileCategory::Incoming | FileCategory::Processing => path.push(format!("{}.{}.csv", self.vehicle_name, self.date.format("%Y-%m-%dT%H:%M:%S"))),
 			FileCategory::Archived => {
 				path.push(&*self.vehicle_name);
-				path.push(&self.date.format("%Y/%m/%d-%H:%M:%S.csv").to_string());
+				path.push(self.date.format("%Y/%m/%d-%H:%M:%S.csv").to_string());
 			}
 		}
 		path
