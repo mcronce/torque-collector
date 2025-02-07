@@ -235,18 +235,21 @@ impl DavFile for OpenFile {
 					}).collect::<Vec<_>>();
 					(query, time)
 				})
-				.for_each(|(query, time)| {
-					let influxdb = self.influxdb.clone();
-					let vehicle = self.path.vehicle_name();
-					async move {
-						if let Err(error) = influxdb.query(&query).await {
-							dbg!(&query);
-							warn!(%error, %time, vehicle, "Failed to write to influxdb");
-						} else {
-							info!(%time, vehicle, count=query.len(), "Wrote metrics to influxdb");
+				.for_each_concurrent(
+					32,
+					|(query, time)| {
+						let influxdb = self.influxdb.clone();
+						let vehicle = self.path.vehicle_name();
+						async move {
+							if let Err(error) = influxdb.query(&query).await {
+								dbg!(&query);
+								warn!(%error, %time, vehicle, "Failed to write to influxdb");
+							} else {
+								info!(%time, vehicle, count=query.len(), "Wrote metrics to influxdb");
+							}
 						}
 					}
-				})
+				)
 				.await;
 
 			drop(csv);
