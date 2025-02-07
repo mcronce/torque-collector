@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name:  {{ template "collector.fullname" . }}
+  labels:
+    {{- include "collector.labels" . | nindent 4 }}
+    helm.sh/chart: {{ template "collector.chart" . }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "collector.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "collector.labels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: collector
+          image: "{{ .Values.image.registry }}/{{ .Values.image.name }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: INFLUXDB
+              {{- if and (.Values.influxdb.username) (.Values.influxdb.password) }}
+              value: {{ printf "http://%s:%s@%s:%s/%s" .Values.influxdb.username .Values.influxdb.password .Values.influxdb.host .Values.influxdb.port .Values.influxdb.database | quote }}
+              {{- else }}
+              value: {{ printf "http://%s:%s/%s" .Values.influxdb.host .Values.influxdb.port .Values.influxdb.database | quote }}
+              {{- end }}
+          volumeMounts:
+            - mountPath: "/data"
+              name: data
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /r
+              port: http
+            initialDelaySeconds: 0
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /r
+              port: http
+            initialDelaySeconds: 0
+            periodSeconds: 2
+            failureThreshold: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim | default (include "collector.fullname" .) }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+      nodeSelector:
+        {{- toYaml .Values.nodeSelector | nindent 8 }}
+      affinity:
+        {{- toYaml .Values.affinity | nindent 8 }}
+      tolerations:
+        {{- toYaml .Values.tolerations | nindent 8 }}
+

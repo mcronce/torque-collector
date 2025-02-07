@@ -1,0 +1,58 @@
+image:
+  registry: mcronce
+  name: torque-collector
+  tag: v0.0.2
+  pullPolicy: IfNotPresent
+  pullSecret:
+
+replicas: 2
+
+influxdb:
+  host: localhost
+  port: "8086"
+  username:
+  password:
+  database: example
+
+service:
+  port: 80
+  type: ClusterIP
+  clusterIP:
+  annotations: {}
+  externalIPs: []
+  loadBalancerIP: ""
+  loadBalancerSourceRanges: []
+
+extraLabels: {}
+
+ingress:
+  enabled: false
+  class:
+  annotations: {}
+  path: /
+  hosts:
+    - torque-collector
+  tls: []
+  #  - secretName: torque-collector-tls
+  #    hosts:
+  #      torque-collector
+
+resources:
+  requests:
+    cpu: 150m
+    memory: 16Mi
+  limits:
+    cpu: 2
+    memory: 128Mi
+
+persistence:
+  enabled: true
+  existingClaim:
+  ## If defined, storageClassName: <storageClass>
+  ## If set to "-", storageClassName: "", which disables dynamic provisioning
+  ## If undefined (the default) or set to null, no storageClassName spec is
+  ##   set, choosing the default provisioner.
+  storageClass:
+  accessMode: ReadWriteMany
+  size: 16Gi
+
