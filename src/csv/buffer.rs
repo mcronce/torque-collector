@@ -28,6 +28,7 @@ impl LineBuffer {
 		did_read.then_some(buffer)
 	}
 
+	#[cfg_attr(not(test), expect(dead_code))]
 	pub fn get_batch(&mut self) -> Option<Vec<u8>> {
 		let mut buffer = Vec::new();
 		let did_read = self.next_batch(&mut buffer);

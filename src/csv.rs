@@ -35,6 +35,7 @@ pub struct Initialized {
 	line_buffer: LineBuffer,
 	time_extractor: DatetimeExtractor,
 	header: csv::StringRecord,
+	batch_buffer: Vec<u8>
 }
 
 impl BufferedCsv {
@@ -75,7 +76,8 @@ impl BufferedCsv {
 					file: inner.file,
 					line_buffer: inner.line_buffer,
 					time_extractor,
-					header
+					header,
+					batch_buffer: Vec::with_capacity(131072)
 				});
 				core::mem::swap(self, &mut dummy);
 			},
@@ -94,10 +96,10 @@ impl BufferedCsv {
 			return;
 		};
 
-		let Some(batch) = this.line_buffer.get_batch() else {
+		if !this.line_buffer.next_batch(&mut this.batch_buffer) {
 			return;
 		};
-		let batch = std::io::Cursor::new(batch);
+		let batch = std::io::Cursor::new(core::mem::take(&mut this.batch_buffer));
 
 		let mut csv = csv_async::AsyncReaderBuilder::new().trim(csv_async::Trim::All).create_reader(batch);
 		let records = csv.records();
@@ -147,6 +149,9 @@ impl BufferedCsv {
 				}
 			)
 			.await;
+
+		this.batch_buffer = csv.into_inner().into_inner();
+		this.batch_buffer.clear();
 	}
 
 	pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, std::io::Error> {
