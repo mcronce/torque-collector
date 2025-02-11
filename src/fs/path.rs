@@ -46,7 +46,7 @@ impl FilePath {
 		let mut path = Utf8PathBuf::with_capacity(10 + 1 + self.vehicle_name.len() + 1 + 19 + 4);
 		path.push(self.category.as_ref());
 		match self.category {
-			FileCategory::Incoming | FileCategory::Processing => path.push(format!("{}.{}.csv", self.vehicle_name, self.date.format("%Y-%m-%dT%H:%M:%S"))),
+			FileCategory::Incoming => path.push(format!("{}.{}.csv", self.vehicle_name, self.date.format("%Y-%m-%dT%H:%M:%S"))),
 			FileCategory::Archived => {
 				path.push(&*self.vehicle_name);
 				path.push(self.date.format("%Y/%m/%d-%H:%M:%S.csv").to_string());
@@ -67,7 +67,6 @@ impl FilePath {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum FileCategory {
 	Incoming,
-	Processing,
 	Archived
 }
 
@@ -76,7 +75,6 @@ impl AsRef<str> for FileCategory {
 	fn as_ref(&self) -> &str {
 		match self {
 			Self::Incoming => "incoming",
-			Self::Processing => "processing",
 			Self::Archived => "archived"
 		}
 	}
@@ -89,9 +87,8 @@ impl FromStr for FileCategory {
 	fn from_str(s: &str) -> Result<Self, Self::Err> {
 		match s {
 			"incoming" => Ok(Self::Incoming),
-			"processing" => Ok(Self::Processing),
 			"archived" => Ok(Self::Archived),
-			s => Err(ParsePathError::Unexpected(s.to_owned(), "'incoming', 'processing', or 'archived'"))
+			s => Err(ParsePathError::Unexpected(s.to_owned(), "'incoming', or 'archived'"))
 		}
 	}
 }
@@ -111,7 +108,7 @@ impl TryFrom<&DavPath> for FilePath {
 		};
 
 		let (vehicle_name, date) = match category {
-			FileCategory::Incoming | FileCategory::Processing => match (components.next(), components.next()) {
+			FileCategory::Incoming => match (components.next(), components.next()) {
 				(Some(Utf8Component::Normal(vn)), Some(Utf8Component::Normal(filename))) => {
 					let Some(stem) = filename.strip_suffix(".csv") else {
 						return Err(ParsePathError::NotCsv);

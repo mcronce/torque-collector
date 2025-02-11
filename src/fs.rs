@@ -10,15 +10,13 @@ use bytes::{Buf, Bytes, BytesMut};
 use camino::{Utf8Path, Utf8PathBuf};
 use dav_server::davpath::DavPath;
 use dav_server::fs::{DavFile, DavFileSystem, DavMetaData, FsError, FsFuture, FsResult, OpenOptions, ReadDirMeta, FsStream, DavDirEntry};
-use futures::stream::{Stream, StreamExt};
+use futures::stream::Stream;
 use futures::TryFutureExt;
-use influxdb::InfluxDbWriteable;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tracing::{debug, error, info, instrument, warn};
+use tracing::{debug, error, instrument};
 use url::Url;
 
-use crate::csv::DatetimeExtractor;
-use crate::metric::Metric;
+use crate::csv::BufferedCsv;
 
 mod path;
 use path::{DirectoryPath, FileCategory, FilePath, Path};
@@ -52,7 +50,8 @@ impl DavFileSystem for Filesystem {
 				error!(error=%e, "Failed to parse file path");
 				FsError::NotFound
 			})?;
-			if (options_in.write || options_in.append) && !path.is_incoming() {
+			let is_incoming = options_in.write || options_in.append;
+			if is_incoming && !path.is_incoming() {
 				error!("Attempted to write to a file not in incoming");
 				return Err(FsError::Forbidden);
 			}
@@ -61,8 +60,7 @@ impl DavFileSystem for Filesystem {
 			let file = OpenFile {
 				root: self.root.clone(),
 				path,
-				inner,
-				is_incoming: (options_in.write || options_in.append),
+				file: File::new(is_incoming, inner),
 				influxdb: self.influxdb.clone()
 			};
 			Ok(Box::new(file) as Box<dyn DavFile>)
@@ -110,24 +108,88 @@ impl DavFileSystem for Filesystem {
 }
 
 #[derive(Debug)]
+struct File {
+	inner: FileType
+}
+
+#[derive(Debug)]
+enum FileType {
+	Incoming(BufferedCsv),
+	NotIncoming(tokio::fs::File)
+}
+
+impl File {
+	fn new(is_incoming: bool, file: tokio::fs::File) -> Self {
+		let inner = match is_incoming {
+			true => FileType::Incoming(BufferedCsv::new(file)),
+			false => FileType::NotIncoming(file)
+		};
+		Self { inner }
+	}
+
+	fn convert_to_not_incoming(&mut self) {
+		take_mut::take(&mut self.inner, |this| match this {
+			FileType::Incoming(csv) => FileType::NotIncoming(csv.into_inner()),
+			FileType::NotIncoming(file) => FileType::NotIncoming(file)
+		})
+	}
+
+	async fn write(&mut self, buf: &[u8], vehicle_name: &str, influxdb: Arc<influxdb::Client>) -> Result<(), std::io::Error> {
+		match &mut self.inner {
+			FileType::Incoming(inner) => inner.write(buf, vehicle_name, influxdb).await,
+			FileType::NotIncoming(inner) => inner.write_all(buf).await
+		}
+	}
+
+	async fn read(&mut self, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+		self.convert_to_not_incoming();
+		match &mut self.inner {
+			FileType::Incoming(inner) => inner.read(buf).await,
+			FileType::NotIncoming(inner) => inner.read(buf).await
+		}
+	}
+
+	pub async fn seek(&mut self, pos: SeekFrom) -> Result<u64, std::io::Error> {
+		self.convert_to_not_incoming(); // TODO:  Conditions
+		match &mut self.inner {
+			FileType::Incoming(inner) => inner.seek(pos).await,
+			FileType::NotIncoming(inner) => inner.seek(pos).await
+		}
+	}
+
+	pub async fn flush(&mut self, vehicle_name: &str, influxdb: Arc<influxdb::Client>) -> Result<(), std::io::Error> {
+		match &mut self.inner {
+			FileType::Incoming(inner) => inner.flush(vehicle_name, influxdb).await,
+			FileType::NotIncoming(inner) => {
+				inner.flush().await?;
+				inner.sync_all().await
+			}
+		}
+	}
+
+	async fn metadata(&self) -> Result<Metadata, std::io::Error> {
+		unimplemented!()
+	}
+}
+
+#[derive(Debug)]
 pub struct OpenFile {
 	root: Arc<Utf8Path>,
 	path: FilePath,
-	inner: tokio::fs::File,
-	is_incoming: bool,
-	influxdb: Arc<influxdb::Client>
+	file: File,
+	influxdb: Arc<influxdb::Client>,
 }
 
 impl OpenFile {
 	async fn write(&mut self, buf: &[u8]) -> Result<(), std::io::Error> {
-		self.inner.write_all(buf).await
+		self.file.write(buf, self.path.vehicle_name(), self.influxdb.clone()).await
 	}
 }
 
 impl DavFile for OpenFile {
 	fn metadata(&mut self) -> FsFuture<'_, Box<dyn DavMetaData>> {
 		Box::pin(async {
-			let metadata = self.inner.metadata().await?;
+			let metadata = self.file.metadata().await?;
 			Ok(Box::new(FileMetadata(metadata)) as Box<dyn DavMetaData>)
 		})
 	}
@@ -151,10 +213,9 @@ impl DavFile for OpenFile {
 	}
 
 	fn read_bytes(&mut self, requested_count: usize) -> FsFuture<'_, Bytes> {
-		self.is_incoming = false;
 		Box::pin(async move {
 			let mut bytes = BytesMut::with_capacity(requested_count);
-			let actual_count = self.inner.read(bytes.as_mut()).await?;
+			let actual_count = self.file.read(bytes.as_mut()).await?;
 			if actual_count != requested_count {
 				debug!(requested_count, actual_count, "Read did not fill buffer");
 			}
@@ -164,96 +225,15 @@ impl DavFile for OpenFile {
 
 	fn seek(&mut self, pos: SeekFrom) -> FsFuture<'_, u64> {
 		Box::pin(async move {
-			self.inner.seek(pos).err_into().await
+			self.file.seek(pos).err_into().await
 		})
 	}
 
 	fn flush(&mut self) -> FsFuture<'_, ()> {
 		Box::pin(async {
-			self.inner.flush().await?;
-			self.inner.sync_all().await?;
+			self.file.flush(self.path.vehicle_name(), self.influxdb.clone()).await?;
 
 			let old_full_path = self.root.join(self.path.as_path_buf());
-			self.path.category = FileCategory::Processing;
-			let new_full_path = self.root.join(self.path.as_path_buf());
-			let Some(new_dir) = new_full_path.parent() else {
-				error!(path=%new_full_path, "Couldn't find a parent directory for file; this should be impossible");
-				return Err(FsError::GeneralFailure);
-			};
-
-			tokio::fs::create_dir_all(new_dir).await?;
-			tokio::fs::rename(&old_full_path, &new_full_path).await?;
-
-			let new_file = tokio::fs::File::open(&new_full_path).await?;
-
-			let mut csv = csv_async::AsyncReaderBuilder::new().trim(csv_async::Trim::All).create_reader(new_file);
-			let headers = match csv.headers().await {
-				Ok(v) => v.clone(),
-				Err(error) => {
-					error!(path=%new_full_path, %error, "Failed to read headers from CSV");
-					return Err(FsError::GeneralFailure);
-				}
-			};
-			let time_extractor = match DatetimeExtractor::from_header(&headers) {
-				Ok(v) => v,
-				Err(error) => {
-					error!(path=%new_full_path, %error, "Failed to parse CSV header");
-					return Err(FsError::GeneralFailure);
-				}
-			};
-
-			let records = csv.records();
-			records
-				.filter_map(|record| async {
-					match record {
-						Ok(v) => Some(v),
-						Err(error) => {
-							error!(%error, "Failed to deserialize CSV record");
-							None
-						}
-					}
-				})
-				.filter_map(|record| async {
-					match time_extractor.extract(&record) {
-						Ok(v) => Some((record, v)),
-						Err(error) => {
-							warn!(%error, "Failed to extract datetime from row");
-							None
-						}
-					}
-				})
-				.map(|(record, time)| {
-					let record = headers.iter().zip(record.into_iter()).filter(|(h, _)| !(h.is_empty() || *h == "GPS Time" || *h == "Device Time"));
-					let query = record.filter_map(|(name, value)| {
-						match Metric::new(time, self.path.vehicle_name(), name, value) {
-							Ok(v) => v.map(|v| v.into_query("torque:vehicle:metric")),
-							Err(error) => {
-								warn!(%error, %time, name, value, "Failed to parse metric value");
-								None
-							}
-						}
-					}).collect::<Vec<_>>();
-					(query, time)
-				})
-				.for_each_concurrent(
-					1024,
-					|(query, time)| {
-						let influxdb = self.influxdb.clone();
-						let vehicle = self.path.vehicle_name();
-						async move {
-							if let Err(error) = influxdb.query(&query).await {
-								warn!(%error, %time, vehicle, "Failed to write to influxdb");
-							} else {
-								info!(%time, vehicle, count=query.len(), "Wrote metrics to influxdb");
-							}
-						}
-					}
-				)
-				.await;
-
-			drop(csv);
-
-			let old_full_path = new_full_path;
 			self.path.category = FileCategory::Archived;
 			let new_full_path = self.root.join(self.path.as_path_buf());
 			let Some(new_dir) = new_full_path.parent() else {

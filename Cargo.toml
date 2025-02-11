@@ -17,10 +17,12 @@ chrono = "0.4.39"
 chrono-tz = "0.10.1"
 clap = { version = "4.1.8", features = ["derive", "env"] }
 compact_str = { version = "0.7.0", features = ["serde"] }
+csv = "1.3.1"
 csv-async = { version = "1.3.0", features = ["tokio"] }
 dav-server = { version = "0.7.0", default-features = false, features = ["actix-compat", "parking_lot", "libc", "lru", "memfs"] }
 futures = "0.3.31"
 influxdb = { version = "0.7.2", features = ["derive"] }
+take_mut = "0.2.2"
 thiserror = "2.0.11"
 tikv-jemallocator = "0.6.0"
 tikv-jemallocator-global = { version = "0.6.0", features = ["tikv-jemallocator"] }
