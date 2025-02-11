@@ -102,10 +102,10 @@ impl BufferedCsv {
 		};
 		let batch = std::io::Cursor::new(core::mem::take(&mut this.batch_buffer));
 
-		let mut csv = csv_async::AsyncReaderBuilder::new().trim(csv_async::Trim::All).create_reader(batch);
+		let mut csv = csv::ReaderBuilder::new().trim(csv::Trim::All).from_reader(batch);
 		let records = csv.records();
-		records
-			.filter_map(|record| async {
+		let records = records
+			.filter_map(|record| {
 				match record {
 					Ok(v) => Some(v),
 					Err(error) => {
@@ -114,7 +114,7 @@ impl BufferedCsv {
 					}
 				}
 			})
-			.filter_map(|record| async {
+			.filter_map(|record| {
 				match this.time_extractor.extract(&record) {
 					Ok(v) => Some((record, v)),
 					Err(error) => {
@@ -135,7 +135,8 @@ impl BufferedCsv {
 					}
 				}).collect::<Vec<_>>();
 				(query, time)
-			})
+			});
+		futures::stream::iter(records)
 			.for_each_concurrent(
 				64,
 				|(query, time)| {
@@ -232,7 +233,7 @@ impl DatetimeExtractor {
 		Ok(Self { gps_idx, device_idx, lat_long_idx })
 	}
 
-	fn get_str_values<'a>(&self, row: &'a csv_async::StringRecord) -> Result<RawValues<'a>, DatetimeExtractError> {
+	fn get_str_values<'a>(&self, row: &'a csv::StringRecord) -> Result<RawValues<'a>, DatetimeExtractError> {
 		let Some(gps_time) = row.get(self.gps_idx) else {
 			return Err(DatetimeExtractError::GpsTimeNotFound);
 		};
@@ -263,7 +264,7 @@ impl DatetimeExtractor {
 		Ok(RawValues { gps_time, device_time, coords })
 	}
 
-	pub fn extract(&self, row: &csv_async::StringRecord) -> Result<DateTime<Utc>, DatetimeExtractError> {
+	pub fn extract(&self, row: &csv::StringRecord) -> Result<DateTime<Utc>, DatetimeExtractError> {
 		let RawValues { gps_time, device_time, coords } = self.get_str_values(row)?;
 
 		let device_time_parsed = parse::device_time(device_time).map_err(DatetimeExtractError::ParseDeviceTime)?;
@@ -395,7 +396,7 @@ mod tests {
 		let header = csv::StringRecord::from(vec!["GPS Time", "Device Time", "Longitude", "Latitude"]);
 		let extractor = DatetimeExtractor::from_header(&header).unwrap();
 
-		let row = csv_async::StringRecord::from(vec!["Mon Aug 08 13:44:08 EDT 2016", "08-Aug-2016 13:44:06.901", "-75.664391", "39.690839"]);
+		let row = csv::StringRecord::from(vec!["Mon Aug 08 13:44:08 EDT 2016", "08-Aug-2016 13:44:06.901", "-75.664391", "39.690839"]);
 		let date = extractor.extract(&row).unwrap();
 
 		assert_eq!(date, DateTime::parse_from_rfc3339("2016-08-08T17:44:06.901Z").unwrap().to_utc());
