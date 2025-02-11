@@ -88,7 +88,18 @@ impl DavFileSystem for Filesystem {
 				FsError::NotFound
 			})?;
 			let full_path = self.root.join(path.as_path_buf());
-			let metadata = tokio::fs::metadata(&full_path).await?;
+			let metadata = match tokio::fs::metadata(&full_path).await {
+				Ok(v) => v,
+				// This is a hack to make FolderSync not consider an upload as having failed; it
+				// checks metadata immediately after
+				Err(e) if e.kind() == std::io::ErrorKind::NotFound && path.category() == Some(FileCategory::Incoming) => {
+					let mut path = path;
+					path.set_category(FileCategory::Archived);
+					let full_path = self.root.join(path.as_path_buf());
+					tokio::fs::metadata(&full_path).await?
+				},
+				Err(e) => return Err(e.into())
+			};
 			Ok(Box::new(FileMetadata(metadata)) as Box<dyn DavMetaData>)
 		})
 	}
@@ -168,7 +179,10 @@ impl File {
 	}
 
 	async fn metadata(&self) -> Result<Metadata, std::io::Error> {
-		unimplemented!()
+		match &self.inner {
+			FileType::Incoming(inner) => inner.metadata().await,
+			FileType::NotIncoming(inner) => inner.metadata().await
+		}
 	}
 }
 

@@ -25,6 +25,20 @@ impl TryFrom<&DavPath> for Path {
 }
 
 impl Path {
+	pub fn category(&self) -> Option<FileCategory> {
+		match self {
+			Self::File(inner) => Some(inner.category),
+			Self::Directory(inner) => inner.category
+		}
+	}
+
+	pub fn set_category(&mut self, cat: FileCategory) {
+		match self {
+			Self::File(inner) => inner.category = cat,
+			Self::Directory(inner) => inner.category = Some(cat)
+		}
+	}
+
 	pub fn as_path_buf(&self) -> Utf8PathBuf {
 		match self {
 			Self::File(inner) => inner.as_path_buf(),

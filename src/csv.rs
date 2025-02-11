@@ -1,4 +1,5 @@
 use core::str::FromStr;
+use std::fs::Metadata;
 use std::io::SeekFrom;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -182,6 +183,13 @@ impl BufferedCsv {
 		};
 		self.write_available_metrics(vehicle_name, influxdb).await;
 		Ok(())
+	}
+
+	pub async fn metadata(&self) -> Result<Metadata, std::io::Error> {
+		match self {
+			Self::Uninitialized(inner) => inner.file.metadata().await,
+			Self::Initialized(inner) => inner.file.metadata().await
+		}
 	}
 
 	pub fn into_inner(self) -> tokio::fs::File {
