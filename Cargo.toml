@@ -10,6 +10,7 @@ debug = 1
 
 [dependencies]
 actix-web = "4.3.1"
+actix-web-httpauth = "0.8.2"
 anyhow = "1.0.95"
 bytes = "1.9.0"
 camino = "1.1.9"
@@ -31,4 +32,10 @@ tracing = "0.1.37"
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
 tzf-rs = "0.4.10"
 url = "2.5.4"
+
+[patch.crates-io]
+#actix-http = { path = "../actix-web/actix-http" }
+#actix-web = { path = "../actix-web/actix-web" }
+#actix-web-httpauth = { path = "../actix-extras/actix-web-httpauth" }
+#dav-server = { path = "../dav-server-rs" }
 

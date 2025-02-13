@@ -26,6 +26,12 @@ spec:
               {{- else }}
               value: {{ printf "http://%s:%s/%s" .Values.influxdb.host .Values.influxdb.port .Values.influxdb.database | quote }}
               {{- end }}
+            {{- if .Values.collector.auth.enabled }}
+            - name: USERNAME
+              value: {{ required "If collector.auth.enabled is true, .collector.auth.username is required" .Values.collector.auth.username | quote }}
+            - name: PASSWORD
+              value: {{ required "If collector.auth.enabled is true, .collector.auth.password is required" .Values.collector.auth.password | quote }}
+            {{- end }}
           volumeMounts:
             - mountPath: "/data"
               name: data

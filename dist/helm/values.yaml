@@ -1,11 +1,17 @@
 image:
   registry: mcronce
   name: torque-collector
-  tag: v0.0.2
+  tag: v0.0.12
   pullPolicy: IfNotPresent
   pullSecret:
 
 replicas: 2
+
+collector:
+  auth:
+    enabled: false
+    username:
+    password:
 
 influxdb:
   host: localhost
